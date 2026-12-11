@@ -157,13 +157,13 @@ int main(void)
   DJI_M3508_Init(&hcan1, &RB_M3508, RM_Motor_ID_0x203, Control_Method_OMEGA, 3591.0f/187.0f, 2.5f);
   DJI_M3508_Init(&hcan1, &RF_M3508, RM_Motor_ID_0x204, Control_Method_OMEGA, 3591.0f/187.0f, 2.5f);
   PID_Init(&LF_M3508.PID_Omega, 500.0f, 0.0f, 0.0f, 0.0f, 0.0f, 16384.0f,
-           0.001f, 0.0f,0.0f, 0.0f, 0.0f, 1);
+           0.001f, 0.0f, 0, 0.0f, 0.0f, 0.0f, 1);
   PID_Init(&LB_M3508.PID_Omega, 500.0f, 0.0f, 0.0f, 0.0f, 0.0f, 16384.0f,
-           0.001f, 0.0f, 0.0f, 0.0f, 0.0f, 1);
+           0.001f, 0.0f, 0, 0.0f, 0.0f, 0.0f, 1);
   PID_Init(&RB_M3508.PID_Omega, 100.0f, 0.7f, 0.0f, 0.0f, 0.0f, 16384.0f,
-           0.001f, 0.0f, 0.0f, 0.0f, 0.0f, 1);
+           0.001f, 0.0f, 0, 0.0f, 0.0f, 0.0f, 1);
   PID_Init(&RF_M3508.PID_Omega, 500.0f, 0.0f, 0.0f, 0.0f, 0.0f, 16384.0f,
-           0.001f, 0.0f, 0.0f, 0.0f, 0.0f, 1);
+           0.001f, 0.0f, 0, 0.0f, 0.0f, 0.0f, 1);
   /* USER CODE END 2 */
 
   /* Infinite loop */

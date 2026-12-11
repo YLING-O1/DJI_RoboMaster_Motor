@@ -14,6 +14,13 @@ typedef enum
     PID_D_First_Enable = 1,
 }Enum_PID_D_First;
 
+//连续死区
+typedef enum
+{
+    PID_Dead_Zone_Continuous_Disable = 0,
+    PID_Dead_Zone_Continuous_Enable = 1,
+}Enum_PID_Dead_Zone_Continuous;
+
 //PID结构体
 typedef struct
 {
@@ -55,6 +62,8 @@ typedef struct
     float D_T;
     //死区，Error在其绝对值内不输出
     float Dead_Zone;
+    //连续死区，0为普通死区，1为连续死区
+    Enum_PID_Dead_Zone_Continuous Dead_Zone_Continuous;
     //微分先行
     Enum_PID_D_First D_First;
 
@@ -67,14 +76,14 @@ typedef struct
     float I_Variable_Speed_A;
     //变速积分变速区间，0为不限制
     float I_Variable_Speed_B;
-    //积分分离阈值，需为正数，0为不限制
+    //积分分离阈值，大误差时冻结同方向积分并允许反向消积分，需为正数，0为不限制
     float I_Separate_Threshold;
 }Struct_PID;
 
 
-void PID_Init(Struct_PID *pid, float k_p, float k_i, float k_d, float k_f, float i_out_max,
-              float out_max, float d_t,float dead_zone, float i_variable_a, float i_variable_b,
-              float i_separate_threshold, Enum_PID_D_First d_first);
+void PID_Init(Struct_PID *pid, float k_p, float k_i, float k_d, float k_f, float i_out_max,float out_max,
+              float d_t,float dead_zone, Enum_PID_Dead_Zone_Continuous dead_zone_continuous,
+              float i_variable_a, float i_variable_b, float i_separate_threshold, Enum_PID_D_First d_first);
 
 float PID_Get_I_Error(Struct_PID *pid);
 float PID_Get_Out(Struct_PID *pid);

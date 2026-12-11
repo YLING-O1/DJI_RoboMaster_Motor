@@ -16,14 +16,15 @@
  * @param out_max 输出限幅（0为不限）
  * @param d_t PID周期（秒）
  * @param dead_zone 死区，误差绝对值低于此值视为0
+ * @param dead_zone_continuous 是否开启连续死区
  * @param i_variable_a 变速积分阈值A（0为不启用）
  * @param i_variable_b 变速积分区间B（0为不启用）
  * @param i_separate_threshold 积分分离阈值（0为不启用）
  * @param d_first 是否微分先行（Enum_PID_D_First）
  */
-void PID_Init(Struct_PID *pid, float k_p, float k_i, float k_d, float k_f, float i_out_max,
-              float out_max, float d_t,float dead_zone, float i_variable_a, float i_variable_b,
-              float i_separate_threshold, Enum_PID_D_First d_first)
+void PID_Init(Struct_PID *pid, float k_p, float k_i, float k_d, float k_f, float i_out_max,float out_max,
+              float d_t,float dead_zone, Enum_PID_Dead_Zone_Continuous dead_zone_continuous,
+              float i_variable_a, float i_variable_b, float i_separate_threshold, Enum_PID_D_First d_first)
 {
     //初始化内部变量为0
     pid->Pre_Now = 0.0f;
@@ -44,6 +45,7 @@ void PID_Init(Struct_PID *pid, float k_p, float k_i, float k_d, float k_f, float
     pid->Out_Max = out_max;
     pid->D_T = d_t;
     pid->Dead_Zone = dead_zone;
+    pid->Dead_Zone_Continuous = dead_zone_continuous;
     pid->I_Variable_Speed_A = i_variable_a;
     pid->I_Variable_Speed_B = i_variable_b;
     pid->I_Separate_Threshold = i_separate_threshold;
@@ -221,6 +223,8 @@ void PID_TIM_Adjust_PeriodElapsedCallback(Struct_PID *pid)
     float d_out = 0.0f;
     //F输出
     float f_out = 0.0f;
+    //原始误差
+    float raw_error = 0.0f;
     //误差
     float error = 0.0f;
     //绝对值误差
@@ -228,90 +232,124 @@ void PID_TIM_Adjust_PeriodElapsedCallback(Struct_PID *pid)
     //线性变速积分
     float speed_ratio = 0.0f;
 
-    error = pid->Target - pid->Now;
+    if (pid == NULL || !isfinite(pid->D_T) || pid->D_T <= 0.0f)
+    {
+        return;
+    }
+
+    raw_error = pid->Target - pid->Now;
+    error = raw_error;
     abs_error = MATH_ABS(error);
 
     //判断死区
-    if (abs_error < pid->Dead_Zone)
+    if (pid->Dead_Zone_Continuous == PID_Dead_Zone_Continuous_Disable)
     {
-        pid->Target = pid->Now;
-        error = 0.0f;
-        abs_error = 0.0f;
+        if (abs_error < pid->Dead_Zone)
+        {
+            error = 0.0f;
+            abs_error = 0.0f;
+        }
+    }
+    else
+    {
+        if (raw_error > pid->Dead_Zone)
+        {
+            error = raw_error - pid->Dead_Zone;
+        }
+        else if (raw_error < -pid->Dead_Zone)
+        {
+            error = raw_error + pid->Dead_Zone;
+        }
+        else
+        {
+            error = 0.0f;
+        }
+
+        abs_error = fabsf(error);
     }
 
-    //计算P
+    //——————————————————————————————————————————计算P————————————————————————————————————————————————————
     p_out = pid->K_P * error;
 
-    //计算I
-    if (pid->I_Variable_Speed_A == 0.0f && pid->I_Variable_Speed_B == 0.0f)
+    //——————————————————————————————————————————计算I————————————————————————————————————————————————————
+    //计算变速积分比例
+    if (pid->I_Variable_Speed_A <= 0.0f && pid->I_Variable_Speed_B <= 0.0f)
     {
         //非变速积分
         speed_ratio = 1.0f;
     }
+    else if (abs_error <= pid->I_Variable_Speed_A)
+    {
+        // 小误差，正常积分
+        speed_ratio = 1.0f;
+    }
+    else if (pid->I_Variable_Speed_B > 0.0f && abs_error < pid->I_Variable_Speed_A + pid->I_Variable_Speed_B)
+    {
+        // A～A+B 之间，积分速度线性减小
+        speed_ratio = 1.0f - (abs_error - pid->I_Variable_Speed_A) / pid->I_Variable_Speed_B;
+    }
     else
     {
-        //变速积分
-        if (abs_error < pid->I_Variable_Speed_A)
+        // 误差大于A+B，停止积分
+        speed_ratio = 0.0f;
+    }
+
+    // 防止异常参数使比例超出 0～1
+    MATH_CONSTRAIN(&speed_ratio, 0.0f, 1.0f);
+
+    //积分限幅
+    // Ki 为 0 时不计算积分，避免积分限幅除零
+    if (fabsf(pid->K_I) <= FLT_EPSILON)
+    {
+        pid->I_Error = 0.0f;
+        i_out = 0.0f;
+    }
+    else
+    {
+        // 判断是否允许累加积分
+        if (pid->I_Separate_Threshold <= 0.0f)
         {
-            //误差小于A，正常积分
-            speed_ratio = 0.0f;
+            // 未启用积分分离
+            pid->I_Error += speed_ratio * pid->D_T * error;
         }
-        else if (abs_error < pid->I_Variable_Speed_A + pid->I_Variable_Speed_B)
+        else if (abs_error <= pid->I_Separate_Threshold)
         {
-            //误差在A到A+B之间，线性递减
-            speed_ratio = 1.0f -(abs_error - pid->I_Variable_Speed_A) / pid->I_Variable_Speed_B;
+            // 小误差区间允许积分
+            pid->I_Error += speed_ratio * pid->D_T * error;
         }
         else
         {
-            //误差大于A+B，停止积分
-            speed_ratio = 0.0f;
+            // 大误差时清除历史积分，保证积分项不再参与输出
+            pid->I_Error = 0.0f;
         }
-    }
-    //积分限幅
-    if (pid->I_Out_Max != 0.0f)
-    {
-        MATH_CONSTRAIN(&(pid->I_Error), -pid->I_Out_Max / pid->K_I, pid->I_Out_Max / pid->K_I);
-    }
 
-    if (pid->I_Separate_Threshold == 0.0f)
-    {
-        //没有积分分离
-        pid->I_Error += speed_ratio * pid->D_T * error;
+        // 必须在积分累加之后限幅
+        if (pid->I_Out_Max > 0.0f)
+        {
+            float i_error_max = pid->I_Out_Max / fabsf(pid->K_I);
+
+            MATH_CONSTRAIN(&pid->I_Error, -i_error_max, i_error_max);
+        }
+
         i_out = pid->K_I * pid->I_Error;
     }
-    else
-    {
-        //积分分离使能
-        if (abs_error < pid->I_Separate_Threshold)
-        {
-            pid->I_Error += speed_ratio * pid->D_T * error;
-            i_out = pid->K_I * pid->I_Error;
-        }
-        else
-        {
-            pid->I_Error = 0.0f;
-            i_out = 0.0f;
-        }
-    }
 
-    //计算d项
+    //——————————————————————————————————————————计算D项——————————————————————————————————————————————————
     if (pid->D_First == PID_D_First_Disable)
     {
-        //没有微分先行
+        //微分先行失能，对误差进行微分
         d_out = pid->K_D * (error - pid->Pre_Error) / pid->D_T;
     }
     else
     {
-        //微分先行使能
+        //微分先行使能，对测量值进行微分
         d_out = -pid->K_D * (pid->Now - pid->Pre_Now) / pid->D_T;
     }
 
     //计算前馈
-
-    f_out = (pid->Target - pid->Pre_Target) * pid->K_F;
+    f_out = (pid->Target - pid->Pre_Target) / pid->D_T * pid->K_F;
 
     //计算总共的输出
-
     pid->Out = p_out + i_out + d_out + f_out;
 
     //输出限幅
