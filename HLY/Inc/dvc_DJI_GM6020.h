@@ -30,29 +30,30 @@ typedef struct
     uint16_t Output_Max;
 
     // 内部状态变量
-    uint32_t Flag;
+    volatile uint32_t Flag;
     uint32_t Pre_Flag;
+    uint8_t Is_First_Rx;
     uint16_t Rx_Encoder;
     int16_t Rx_Omega;
     int16_t Rx_Torque;
     uint16_t Rx_Temperature;
     uint16_t Pre_Encoder;
-    int32_t Total_Encoder;
+    int64_t Total_Encoder;
     int32_t Total_Round;
 
     // 读变量
-    Enum_RM_Motor_Status RM_Motor_Status;
-    float Now_Angle;
-    float Now_Omega;
-    float Now_Torque;
-    uint8_t Now_Temperature;
+    volatile Enum_RM_Motor_Status RM_Motor_Status;
+    volatile float Now_Angle;
+    volatile float Now_Omega;
+    volatile float Now_Torque;
+    volatile uint8_t Now_Temperature;
 
     // 读写变量
     Enum_Control_Method Control_Method;
-    float Target_Angle;
-    float Target_Omega;
-    float Target_Torque;
-    float Out;
+    volatile float Target_Angle;
+    volatile float Target_Omega;
+    volatile float Target_Torque;
+    volatile float Out;
 }Struct_RM_Motor_GM6020;
 
 void DJI_GM6020_Init(CAN_HandleTypeDef *hcan, Struct_RM_Motor_GM6020 *motor, Enum_RM_Motor_ID motor_id,

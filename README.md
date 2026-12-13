@@ -6,8 +6,8 @@
 
 | 项目 | 详情 |
 |------|------|
-| MCU | STM32F407VET6 (Cortex-M4) |
-| 主频 | 168 MHz (HSI + PLL) |
+| MCU | STM32F407IGH6 (Cortex-M4) |
+| 主频 | 168 MHz (12 MHz HSE + PLL) |
 | CAN | CAN1 (PD0-RX, PD1-TX)，支持 CAN2 扩展 |
 | 定时器 | TIM8 (PID 计算周期 + CAN 发送) |
 | 开发环境 | CLion + CMake + GCC (arm-none-eabi) |
@@ -19,8 +19,8 @@
 | 电机型号 | 配套电调 | CAN ID 范围 | 编码器分辨率 |
 |----------|----------|-------------|-------------|
 | **M3508** | C620 | 0x201 ~ 0x204 | 8192 P/R |
-| **M2006** | C610 | 0x205 ~ 0x208 | — |
-| **GM6020** | 内置 | 0x209 ~ 0x20B | — |
+| **M2006** | C610 | 0x205 ~ 0x208 | 8192 P/R |
+| **GM6020** | 内置 | 0x209 ~ 0x20B | 8192 P/R |
 
 > 所有电机均支持 **双 CAN 总线** (CAN1 / CAN2)，每个 CAN 总线最多挂载 4×M3508 + 4×M2006 + 3×GM6020。
 
@@ -82,18 +82,19 @@ DJI_RoboMaster_Motor/
 
 ```c
 PID_Init(&motor.PID_Omega,
-    500.0f,     // Kp
-    0.0f,       // Ki
-    0.0f,       // Kd
-    0.0f,       // Kf (前馈)
-    0.0f,       // 积分限幅 (0=不限)
-    16384.0f,   // 输出限幅
-    0.001f,     // 控制周期 (秒)
-    0.0f,       // 死区
-    0.0f,       // 变速积分 A
-    0.0f,       // 变速积分 B
-    0.0f,       // 积分分离阈值 (0=不启用)
-    1           // 微分先行使能
+    500.0f,                             // Kp
+    0.0f,                               // Ki
+    0.0f,                               // Kd
+    0.0f,                               // Kf (前馈)
+    4000.0f,                            // 积分限幅 (0=不限)
+    16384.0f,                           // 输出限幅
+    0.001f,                             // 控制周期 (秒)
+    0.0f,                               // 死区
+    PID_Dead_Zone_Continuous_Disable,   // 连续死区开关
+    0.0f,                               // 变速积分 A
+    0.0f,                               // 变速积分 B
+    0.0f,                               // 积分分离阈值 (0=不启用)
+    PID_D_First_Enable                  // 微分先行使能
 );
 ```
 
@@ -141,9 +142,6 @@ STM32F407          DJI C620/C610/GM6020
 
 Struct_RM_Motor_M3508 LF_M3508, LB_M3508, RB_M3508, RF_M3508;
 
-// 初始化 CAN 并注册回调
-CAN_Init(&hcan1, DJI_RM_CAN_Callback);
-
 // 初始化电机 (CAN, 电机结构体, ID, 控制模式, 减速比, 最大扭矩)
 DJI_M3508_Init(&hcan1, &LF_M3508, RM_Motor_ID_0x201, Control_Method_OMEGA, 3591.0f/187.0f, 2.5f);
 DJI_M3508_Init(&hcan1, &LB_M3508, RM_Motor_ID_0x202, Control_Method_OMEGA, 3591.0f/187.0f, 2.5f);
@@ -151,9 +149,13 @@ DJI_M3508_Init(&hcan1, &RB_M3508, RM_Motor_ID_0x203, Control_Method_OMEGA, 3591.
 DJI_M3508_Init(&hcan1, &RF_M3508, RM_Motor_ID_0x204, Control_Method_OMEGA, 3591.0f/187.0f, 2.5f);
 
 // 初始化 PID (每个电机独立 PID)
-PID_Init(&LF_M3508.PID_Omega, 500.0f, 0.0f, 0.0f, 0.0f, 0.0f, 16384.0f, 0.001f, 0.0f, 0.0f, 0.0f, 1);
+PID_Init(&LF_M3508.PID_Omega, 500.0f, 0.0f, 0.0f, 0.0f, 4000.0f, 16384.0f,
+         0.001f, 0.0f, PID_Dead_Zone_Continuous_Disable, 0.0f, 0.0f, 0.0f, PID_D_First_Enable);
 
-// 启动定时器中断
+// 初始化 CAN 并注册回调
+CAN_Init(&hcan1, DJI_RM_CAN_Callback);
+
+// 最后启动定时器中断
 HAL_TIM_Base_Start_IT(&htim8);
 
 // 设置目标速度并运行
@@ -198,8 +200,13 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
 {
     if (htim->Instance == TIM8)
     {
-        // 存活检测 (判断电机是否在线)
-        DJI_M3508_TIM_Alive_PeriodElapsedCallback(&LF_M3508);
+        // 存活检测 (按 50 ms 周期判断电机是否在线)
+        static uint16_t alive_cnt = 0;
+        if (++alive_cnt >= 50)
+        {
+            alive_cnt = 0;
+            DJI_M3508_TIM_Alive_PeriodElapsedCallback(&LF_M3508);
+        }
         // PID 计算 + CAN 数据更新
         DJI_M3508_TIM_PID_PeriodElapsedCallback(&LF_M3508);
         // 发送 CAN 数据帧到电调

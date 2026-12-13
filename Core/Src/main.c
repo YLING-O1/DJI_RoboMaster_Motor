@@ -52,10 +52,10 @@ Struct_RM_Motor_M3508 LB_M3508;
 Struct_RM_Motor_M3508 RB_M3508;
 Struct_RM_Motor_M3508 RF_M3508;
 
-float LF_Torque = 0.0f;
-float LB_Torque = 0.0f;
-float RB_Torque = 0.0f;
-float RF_Torque = 0.0f;
+volatile float LF_Torque = 0.0f;
+volatile float LB_Torque = 0.0f;
+volatile float RB_Torque = 0.0f;
+volatile float RF_Torque = 0.0f;
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -103,10 +103,16 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
 {
   if (htim->Instance == TIM8)
   {
-    DJI_M3508_TIM_Alive_PeriodElapsedCallback(&LF_M3508);
-    DJI_M3508_TIM_Alive_PeriodElapsedCallback(&LB_M3508);
-    DJI_M3508_TIM_Alive_PeriodElapsedCallback(&RB_M3508);
-    DJI_M3508_TIM_Alive_PeriodElapsedCallback(&RF_M3508);
+    // 掉线检测按 50 ms 周期执行，避免与 1 kHz 电调反馈时钟微差导致误判掉线
+    static uint16_t alive_cnt = 0;
+    if (++alive_cnt >= 50)
+    {
+      alive_cnt = 0;
+      DJI_M3508_TIM_Alive_PeriodElapsedCallback(&LF_M3508);
+      DJI_M3508_TIM_Alive_PeriodElapsedCallback(&LB_M3508);
+      DJI_M3508_TIM_Alive_PeriodElapsedCallback(&RB_M3508);
+      DJI_M3508_TIM_Alive_PeriodElapsedCallback(&RF_M3508);
+    }
 
     DJI_M3508_TIM_PID_PeriodElapsedCallback(&LF_M3508);
     DJI_M3508_TIM_PID_PeriodElapsedCallback(&LB_M3508);
@@ -150,20 +156,43 @@ int main(void)
   MX_CAN1_Init();
   MX_TIM8_Init();
   /* USER CODE BEGIN 2 */
-  HAL_TIM_Base_Start_IT(&htim8);
-  CAN_Init(&hcan1, DJI_RM_CAN_Callback);
+  // 1. 先初始化电机对象与 PID 参数，避免中断提前触发访问未初始化状态
   DJI_M3508_Init(&hcan1, &LF_M3508, RM_Motor_ID_0x201, Control_Method_OMEGA, 3591.0f/187.0f, 2.5f);
   DJI_M3508_Init(&hcan1, &LB_M3508, RM_Motor_ID_0x202, Control_Method_OMEGA, 3591.0f/187.0f, 2.5f);
   DJI_M3508_Init(&hcan1, &RB_M3508, RM_Motor_ID_0x203, Control_Method_OMEGA, 3591.0f/187.0f, 2.5f);
   DJI_M3508_Init(&hcan1, &RF_M3508, RM_Motor_ID_0x204, Control_Method_OMEGA, 3591.0f/187.0f, 2.5f);
-  PID_Init(&LF_M3508.PID_Omega, 500.0f, 0.0f, 0.0f, 0.0f, 0.0f, 16384.0f,
-           0.001f, 0.0f, 0, 0.0f, 0.0f, 0.0f, 1);
-  PID_Init(&LB_M3508.PID_Omega, 500.0f, 0.0f, 0.0f, 0.0f, 0.0f, 16384.0f,
-           0.001f, 0.0f, 0, 0.0f, 0.0f, 0.0f, 1);
-  PID_Init(&RB_M3508.PID_Omega, 100.0f, 0.7f, 0.0f, 0.0f, 0.0f, 16384.0f,
-           0.001f, 0.0f, 0, 0.0f, 0.0f, 0.0f, 1);
-  PID_Init(&RF_M3508.PID_Omega, 500.0f, 0.0f, 0.0f, 0.0f, 0.0f, 16384.0f,
-           0.001f, 0.0f, 0, 0.0f, 0.0f, 0.0f, 1);
+
+  // 速度环 PID (四轮参数统一，积分限幅预留 4000.0f，可按实车负载进一步整定)
+  PID_Init(&LF_M3508.PID_Omega, 500.0f, 0.0f, 0.0f, 0.0f, 4000.0f, 16384.0f,
+           0.001f, 0.0f, PID_Dead_Zone_Continuous_Disable, 0.0f, 0.0f, 0.0f, PID_D_First_Enable);
+  PID_Init(&LB_M3508.PID_Omega, 500.0f, 0.0f, 0.0f, 0.0f, 4000.0f, 16384.0f,
+           0.001f, 0.0f, PID_Dead_Zone_Continuous_Disable, 0.0f, 0.0f, 0.0f, PID_D_First_Enable);
+  PID_Init(&RB_M3508.PID_Omega, 500.0f, 0.0f, 0.0f, 0.0f, 4000.0f, 16384.0f,
+           0.001f, 0.0f, PID_Dead_Zone_Continuous_Disable, 0.0f, 0.0f, 0.0f, PID_D_First_Enable);
+  PID_Init(&RF_M3508.PID_Omega, 500.0f, 0.0f, 0.0f, 0.0f, 4000.0f, 16384.0f,
+           0.001f, 0.0f, PID_Dead_Zone_Continuous_Disable, 0.0f, 0.0f, 0.0f, PID_D_First_Enable);
+
+  // 角度环 PID (供切换到 Control_Method_ANGLE 时使用，输出限幅为目标角速度 30 rad/s)
+  PID_Init(&LF_M3508.PID_Angle, 10.0f, 0.0f, 0.0f, 0.0f, 0.0f, 30.0f,
+           0.001f, 0.0f, PID_Dead_Zone_Continuous_Disable, 0.0f, 0.0f, 0.0f, PID_D_First_Enable);
+  PID_Init(&LB_M3508.PID_Angle, 10.0f, 0.0f, 0.0f, 0.0f, 0.0f, 30.0f,
+           0.001f, 0.0f, PID_Dead_Zone_Continuous_Disable, 0.0f, 0.0f, 0.0f, PID_D_First_Enable);
+  PID_Init(&RB_M3508.PID_Angle, 10.0f, 0.0f, 0.0f, 0.0f, 0.0f, 30.0f,
+           0.001f, 0.0f, PID_Dead_Zone_Continuous_Disable, 0.0f, 0.0f, 0.0f, PID_D_First_Enable);
+  PID_Init(&RF_M3508.PID_Angle, 10.0f, 0.0f, 0.0f, 0.0f, 0.0f, 30.0f,
+           0.001f, 0.0f, PID_Dead_Zone_Continuous_Disable, 0.0f, 0.0f, 0.0f, PID_D_First_Enable);
+
+  // 2. 配置滤波器并启动 CAN
+  if (CAN_Init(&hcan1, DJI_RM_CAN_Callback) != HAL_OK)
+  {
+    Error_Handler();
+  }
+
+  // 3. 最后开启 1 kHz 控制定时器中断
+  if (HAL_TIM_Base_Start_IT(&htim8) != HAL_OK)
+  {
+    Error_Handler();
+  }
   /* USER CODE END 2 */
 
   /* Infinite loop */
@@ -206,15 +235,14 @@ void SystemClock_Config(void)
   /** Initializes the RCC Oscillators according to the specified parameters
   * in the RCC_OscInitTypeDef structure.
   */
-  RCC_OscInitStruct.OscillatorType = RCC_OSCILLATORTYPE_HSI;
-  RCC_OscInitStruct.HSIState = RCC_HSI_ON;
-  RCC_OscInitStruct.HSICalibrationValue = RCC_HSICALIBRATION_DEFAULT;
+  RCC_OscInitStruct.OscillatorType = RCC_OSCILLATORTYPE_HSE;
+  RCC_OscInitStruct.HSEState = RCC_HSE_ON;
   RCC_OscInitStruct.PLL.PLLState = RCC_PLL_ON;
-  RCC_OscInitStruct.PLL.PLLSource = RCC_PLLSOURCE_HSI;
-  RCC_OscInitStruct.PLL.PLLM = 8;
+  RCC_OscInitStruct.PLL.PLLSource = RCC_PLLSOURCE_HSE;
+  RCC_OscInitStruct.PLL.PLLM = 6;
   RCC_OscInitStruct.PLL.PLLN = 168;
   RCC_OscInitStruct.PLL.PLLP = RCC_PLLP_DIV2;
-  RCC_OscInitStruct.PLL.PLLQ = 4;
+  RCC_OscInitStruct.PLL.PLLQ = 7;
   if (HAL_RCC_OscConfig(&RCC_OscInitStruct) != HAL_OK)
   {
     Error_Handler();

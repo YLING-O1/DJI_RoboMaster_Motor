@@ -31,6 +31,7 @@ void PID_Init(Struct_PID *pid, float k_p, float k_i, float k_d, float k_f, float
     pid->Pre_Target = 0.0f;
     pid->Pre_Out = 0.0f;
     pid->Pre_Error = 0.0f;
+    pid->First_Run = 1;
     pid->Out = 0.0f;
     pid->I_Error = 0.0f;
     pid->Target = 0.0f;
@@ -163,7 +164,7 @@ void PID_Set_I_Variable_Speed_B(Struct_PID *pid, float i_variable_b)
 }
 
 /**
- * @brief 设置积分分离阈值，误差大于该阈值时会清零积分（0为不启用）
+ * @brief 设置积分分离阈值，大误差时冻结同方向积分并允许反向消积分（0为不启用）
  *
  * @param pid PID结构体指针
  * @param i_separate_threshold 积分分离阈值（>=0，0为不启用）
@@ -239,33 +240,36 @@ void PID_TIM_Adjust_PeriodElapsedCallback(Struct_PID *pid)
 
     raw_error = pid->Target - pid->Now;
     error = raw_error;
-    abs_error = MATH_ABS(error);
+    abs_error = fabsf(error);
 
     //判断死区
-    if (pid->Dead_Zone_Continuous == PID_Dead_Zone_Continuous_Disable)
+    if (pid->Dead_Zone > 0.0f)
     {
-        if (abs_error < pid->Dead_Zone)
+        if (pid->Dead_Zone_Continuous == PID_Dead_Zone_Continuous_Disable)
         {
-            error = 0.0f;
-            abs_error = 0.0f;
-        }
-    }
-    else
-    {
-        if (raw_error > pid->Dead_Zone)
-        {
-            error = raw_error - pid->Dead_Zone;
-        }
-        else if (raw_error < -pid->Dead_Zone)
-        {
-            error = raw_error + pid->Dead_Zone;
+            if (abs_error < pid->Dead_Zone)
+            {
+                error = 0.0f;
+                abs_error = 0.0f;
+            }
         }
         else
         {
-            error = 0.0f;
-        }
+            if (raw_error > pid->Dead_Zone)
+            {
+                error = raw_error - pid->Dead_Zone;
+            }
+            else if (raw_error < -pid->Dead_Zone)
+            {
+                error = raw_error + pid->Dead_Zone;
+            }
+            else
+            {
+                error = 0.0f;
+            }
 
-        abs_error = fabsf(error);
+            abs_error = fabsf(error);
+        }
     }
 
     //——————————————————————————————————————————计算P————————————————————————————————————————————————————
@@ -319,8 +323,11 @@ void PID_TIM_Adjust_PeriodElapsedCallback(Struct_PID *pid)
         }
         else
         {
-            // 大误差时清除历史积分，保证积分项不再参与输出
-            pid->I_Error = 0.0f;
+            // 大误差时冻结同方向积分，仅允许反向消积分
+            if (pid->I_Error * error < 0.0f)
+            {
+                pid->I_Error += speed_ratio * pid->D_T * error;
+            }
         }
 
         // 必须在积分累加之后限幅
@@ -334,26 +341,36 @@ void PID_TIM_Adjust_PeriodElapsedCallback(Struct_PID *pid)
         i_out = pid->K_I * pid->I_Error;
     }
 
-    //——————————————————————————————————————————计算D项——————————————————————————————————————————————————
-    if (pid->D_First == PID_D_First_Disable)
+    //——————————————————————————————————————————计算D项与前馈————————————————————————————————————————————
+    if (pid->First_Run)
     {
-        //微分先行失能，对误差进行微分
-        d_out = pid->K_D * (error - pid->Pre_Error) / pid->D_T;
+        // 首次调用无历史值，跳过微分与前馈以避免启动尖峰
+        d_out = 0.0f;
+        f_out = 0.0f;
+        pid->First_Run = 0;
     }
     else
     {
-        //微分先行使能，对测量值进行微分
-        d_out = -pid->K_D * (pid->Now - pid->Pre_Now) / pid->D_T;
-    }
+        if (pid->D_First == PID_D_First_Disable)
+        {
+            //微分先行失能，对误差进行微分
+            d_out = pid->K_D * (error - pid->Pre_Error) / pid->D_T;
+        }
+        else
+        {
+            //微分先行使能，对测量值进行微分
+            d_out = -pid->K_D * (pid->Now - pid->Pre_Now) / pid->D_T;
+        }
 
-    //计算前馈
-    f_out = (pid->Target - pid->Pre_Target) / pid->D_T * pid->K_F;
+        //计算前馈
+        f_out = (pid->Target - pid->Pre_Target) / pid->D_T * pid->K_F;
+    }
 
     //计算总共的输出
     pid->Out = p_out + i_out + d_out + f_out;
 
     //输出限幅
-    if (pid->Out_Max != 0.0f)
+    if (pid->Out_Max > 0.0f)
     {
         MATH_CONSTRAIN(&(pid->Out), -pid->Out_Max, pid->Out_Max);
     }

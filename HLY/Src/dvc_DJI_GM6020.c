@@ -4,6 +4,10 @@
 
 #include "dvc_DJI_GM6020.h"
 
+// GM6020 物理参数 (电流反馈满量程 16384 对应 3 A，转矩常数约 0.741 N*m/A)
+#define GM6020_CURRENT_MAX     3.0f
+#define GM6020_TORQUE_CONSTANT 0.741f
+
 /**
  * @brief 初始化GM6020电机
  *
@@ -39,6 +43,7 @@ void DJI_GM6020_Init(CAN_HandleTypeDef *hcan, Struct_RM_Motor_GM6020 *motor, Enu
     // 状态变量清零
     motor->Flag = 0;
     motor->Pre_Flag = 0;
+    motor->Is_First_Rx = 1;
     motor->Rx_Encoder = 0;
     motor->Rx_Omega = 0;
     motor->Rx_Torque = 0;
@@ -64,9 +69,14 @@ void DJI_GM6020_Init(CAN_HandleTypeDef *hcan, Struct_RM_Motor_GM6020 *motor, Enu
  */
 void DJI_GM6020_Output(Struct_RM_Motor_GM6020 *motor)
 {
-    if (motor->CAN_Tx_Data) {
-        motor->CAN_Tx_Data[0] = (int16_t)motor->Out >> 8;
-        motor->CAN_Tx_Data[1] = (int16_t)motor->Out;
+    if (motor->CAN_Tx_Data)
+    {
+        float out = motor->Out;
+        MATH_CONSTRAIN(&out, -(float)motor->Output_Max, (float)motor->Output_Max);
+        motor->Out = out;
+        uint16_t raw = (uint16_t)(int16_t)out;
+        motor->CAN_Tx_Data[0] = (uint8_t)(raw >> 8);
+        motor->CAN_Tx_Data[1] = (uint8_t)(raw & 0xFF);
     }
 }
 
@@ -256,57 +266,75 @@ void DJI_GM6020_CAN_RxCpltCallback(Struct_RM_Motor_GM6020 *motor, uint8_t *Rx_Da
 {
     int16_t delta_encoder;
 
-    motor->Flag++;
-    motor->Pre_Encoder = motor->Rx_Encoder;
-
-    motor->Rx_Encoder = (Rx_Data[0] << 8) | Rx_Data[1];
-    motor->Rx_Omega = (Rx_Data[2] << 8) | Rx_Data[3];
-    motor->Rx_Torque = (Rx_Data[4] << 8) | Rx_Data[5];
+    motor->Rx_Encoder = (uint16_t)((Rx_Data[0] << 8) | Rx_Data[1]);
+    motor->Rx_Omega = (int16_t)((Rx_Data[2] << 8) | Rx_Data[3]);
+    motor->Rx_Torque = (int16_t)((Rx_Data[4] << 8) | Rx_Data[5]);
     motor->Rx_Temperature = Rx_Data[6];
 
-    delta_encoder = motor->Rx_Encoder - motor->Pre_Encoder;
-    if (delta_encoder < -4096)
+    if (motor->Is_First_Rx)
     {
-        //正方向转过了一圈
-        motor->Total_Round++;
+        motor->Pre_Encoder = motor->Rx_Encoder;
+        motor->Is_First_Rx = 0;
     }
-    else if (delta_encoder > 4096)
+    else
     {
-        //反方向转过了一圈
-        motor->Total_Round--;
+        delta_encoder = (int16_t)(motor->Rx_Encoder - motor->Pre_Encoder);
+        if (delta_encoder < -4096)
+        {
+            //正方向转过了一圈
+            motor->Total_Round++;
+        }
+        else if (delta_encoder > 4096)
+        {
+            //反方向转过了一圈
+            motor->Total_Round--;
+        }
+        motor->Pre_Encoder = motor->Rx_Encoder;
     }
 
-    motor->Total_Encoder = motor->Total_Round * motor->Encoder_Num_Per_Round + motor->Rx_Encoder +
-                           motor->Encoder_Offset;
+    motor->Total_Encoder = (int64_t)motor->Total_Round * (int64_t)motor->Encoder_Num_Per_Round +
+                           (int64_t)motor->Rx_Encoder + (int64_t)motor->Encoder_Offset;
 
-    motor->Now_Angle = (float)motor->Total_Encoder / (float)motor->Encoder_Num_Per_Round * 2.0f * 3.1415926535f;
+    if (motor->Encoder_Num_Per_Round > 0)
+    {
+        motor->Now_Angle = (float)motor->Total_Encoder / (float)motor->Encoder_Num_Per_Round * 2.0f * PI;
+    }
     motor->Now_Omega = (float)motor->Rx_Omega * RPM_TO_RADPS;
-    motor->Now_Torque = motor->Rx_Torque;
-    motor->Now_Temperature = motor->Rx_Temperature;
+    // 将反馈电流原始值换算为输出轴扭矩 (N*m)
+    motor->Now_Torque = ((float)motor->Rx_Torque / (float)motor->Output_Max * GM6020_CURRENT_MAX) *
+                        GM6020_TORQUE_CONSTANT;
+    motor->Now_Temperature = (uint8_t)motor->Rx_Temperature;
+
+    motor->RM_Motor_Status = RM_Motor_Status_Enable;
+    motor->Flag++;
 }
 
 /**
- * @brief GM6020电机存活检测回调函数, 根据接收数据更新电机状态并重置PID积分误差
+ * @brief GM6020电机存活检测回调函数, 建议以 50~100ms 周期调用, 断线时清零积分与输出
  *
  * @param motor Struct_RM_Motor_GM6020结构体指针
  */
 void DJI_GM6020_TIM_Alive_PeriodElapsedCallback(Struct_RM_Motor_GM6020 *motor)
 {
+    uint32_t current_flag = motor->Flag;
+
     //判断该时间段内是否接收过电机数据
-    if (motor->Flag == motor->Pre_Flag)
+    if (current_flag == motor->Pre_Flag)
     {
-        //电机断开连接
+        //电机断开连接，停止输出并清零积分
         motor->RM_Motor_Status = RM_Motor_Status_Disable;
         PID_Set_I_Error(&motor->PID_Angle, 0.0f);
         PID_Set_I_Error(&motor->PID_Omega, 0.0f);
         PID_Set_I_Error(&motor->PID_Torque, 0.0f);
+        motor->Out = 0.0f;
+        DJI_GM6020_Output(motor);
     }
     else
     {
         //电机保持连接
         motor->RM_Motor_Status = RM_Motor_Status_Enable;
     }
-    motor->Pre_Flag = motor->Flag;
+    motor->Pre_Flag = current_flag;
 }
 
 /**
@@ -316,12 +344,26 @@ void DJI_GM6020_TIM_Alive_PeriodElapsedCallback(Struct_RM_Motor_GM6020 *motor)
  */
 void DJI_GM6020_TIM_PID_PeriodElapsedCallback(Struct_RM_Motor_GM6020 *motor)
 {
+    if (motor->RM_Motor_Status == RM_Motor_Status_Disable)
+    {
+        DJI_GM6020_Set_Out(motor, 0.0f);
+        DJI_GM6020_Output(motor);
+        return;
+    }
+
     switch (motor->Control_Method)
     {
         //默认开环速度控制
         case Control_Method_OPENLOOP:
             {
-                DJI_GM6020_Set_Out(motor, motor->Target_Omega / motor->Omega_Max * motor->Output_Max);
+                if (motor->Omega_Max > 0.0f)
+                {
+                    DJI_GM6020_Set_Out(motor, motor->Target_Omega / motor->Omega_Max * (float)motor->Output_Max);
+                }
+                else
+                {
+                    DJI_GM6020_Set_Out(motor, 0.0f);
+                }
             }
         break;
         //扭矩环

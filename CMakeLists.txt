@@ -32,16 +32,7 @@ message("Build type: " ${CMAKE_BUILD_TYPE})
 enable_language(C ASM)
 
 # Create an executable object type
-add_executable(${CMAKE_PROJECT_NAME}
-        HLY/Inc/drv_can.h
-        HLY/Src/drv_can.c
-        HLY/Inc/dvc_DJI_M3508.h
-        HLY/Src/dvc_DJI_M3508.c
-        HLY/Inc/dvc_DJI_M2006.h
-        HLY/Src/dvc_DJI_M2006.c
-        HLY/Inc/dvc_DJI_GM6020.h
-        HLY/Src/dvc_DJI_GM6020.c
-        HLY/Inc/drv_can.h)
+add_executable(${CMAKE_PROJECT_NAME})
 
 # Add STM32CubeMX generated sources
 add_subdirectory(cmake/stm32cubemx)

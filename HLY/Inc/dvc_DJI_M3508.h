@@ -32,35 +32,37 @@ typedef struct
     uint16_t Output_Max;
 
     //电机状态的标志位
-    uint32_t Flag;
+    volatile uint32_t Flag;
     //电机上一次状态的标志位
     uint32_t Pre_Flag;
+    //首次接收标志，避免上电第一帧误判跨零圈数
+    uint8_t Is_First_Rx;
     //电调反馈的电机机械角度
     uint16_t Rx_Encoder;
     //电调反馈的电机转速
     int16_t Rx_Omega;
-    //电调反馈的电机扭矩
+    //电调反馈的电机扭矩电流原始值
     int16_t Rx_Torque;
     //电调反馈的电机当前温度
     uint16_t Rx_Temperature;
     //上一次电机的编码器值
     uint16_t Pre_Encoder;
     //电机总共的编码器值
-    int32_t Total_Encoder;
+    int64_t Total_Encoder;
     //电机总共的圈数
     int32_t Total_Round;
 
-    Enum_RM_Motor_Status RM_Motor_Status;
-    float Now_Angle;
-    float Now_Omega;
-    float Now_Torque;
-    uint8_t Now_Temperature;
+    volatile Enum_RM_Motor_Status RM_Motor_Status;
+    volatile float Now_Angle;
+    volatile float Now_Omega;
+    volatile float Now_Torque;
+    volatile uint8_t Now_Temperature;
 
     Enum_Control_Method Control_Method;
-    float Target_Angle;
-    float Target_Omega;
-    float Target_Torque;
-    float Out;
+    volatile float Target_Angle;
+    volatile float Target_Omega;
+    volatile float Target_Torque;
+    volatile float Out;
 }Struct_RM_Motor_M3508;
 
 void DJI_M3508_Init(CAN_HandleTypeDef *hcan, Struct_RM_Motor_M3508 *motor, Enum_RM_Motor_ID motor_id,

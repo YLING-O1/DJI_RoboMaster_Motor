@@ -56,6 +56,8 @@ typedef struct
     float Pre_Out;
     //之前的误差
     float Pre_Error;
+    //首次运行标志，避免首次微分/前馈尖峰
+    uint8_t First_Run;
 
     //初始化相关常量
     //PID计时周期
